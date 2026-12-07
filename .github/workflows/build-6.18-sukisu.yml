@@ -71,11 +71,22 @@ jobs:
             echo "download failed: $u"
           done
           test -n "$got" || { echo "no NDK mirror reachable" >&2; exit 1; }
+          df -h / || true
           sudo mkdir -p /opt/android-ndk
-          sudo unzip -q /tmp/ndk.zip -d /opt/android-ndk
+          set +e
+          sudo unzip -o /tmp/ndk.zip -d /opt/android-ndk > /tmp/unzip.log 2>&1
+          st=$?
+          set -e
+          echo "unzip exit=$st"
+          tail -n 8 /tmp/unzip.log || true
           rm -f /tmp/ndk.zip
           NDKBIN=$(find /opt/android-ndk -maxdepth 5 -type d -path '*toolchains/llvm/prebuilt/linux-x86_64/bin' | head -1)
-          test -n "$NDKBIN"
+          if [ -z "$NDKBIN" ]; then
+            echo "NDK toolchain dir not found" >&2
+            df -h / || true
+            tail -n 40 /tmp/unzip.log || true
+            exit 1
+          fi
           echo "TOOLCHAIN_BIN=$NDKBIN" >> "$GITHUB_ENV"
           "$NDKBIN/clang" --version | head -1
 
