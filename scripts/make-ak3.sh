@@ -5,7 +5,9 @@ set -euo pipefail
 
 out=${1:?usage: make-ak3.sh <out-dir> <dist-dir>}
 dist=${2:?usage: make-ak3.sh <out-dir> <dist-dir>}
+out=$(cd "$out" && pwd)
 mkdir -p "$dist"
+dist=$(cd "$dist" && pwd)
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
