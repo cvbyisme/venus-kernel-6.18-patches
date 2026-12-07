@@ -37,19 +37,40 @@ jobs:
 
       - name: Fetch clean venus 6.18 tree (single branch, no history)
         run: |
-          git clone --depth 1 --single-branch -b "${KERNEL_REF}"             "https://github.com/${KERNEL_REPO}.git" kernel
+          git clone --depth 1 --single-branch -b "${KERNEL_REF}" \
+            "https://github.com/${KERNEL_REPO}.git" kernel
           cd kernel
-          echo "tree: $(git rev-parse --short HEAD)  $(make -s kernelversion 2>/dev/null || true)"
+          echo "tree: $(git rev-parse --short HEAD)"
 
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends             build-essential bc bison flex libssl-dev libelf-dev libdw-dev             libbpf-dev cmake pkg-config zlib1g-dev python3 zip unzip             rsync ca-certificates git
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev libdw-dev \
+            libbpf-dev cmake pkg-config zlib1g-dev python3 zip unzip \
+            rsync ca-certificates git
 
       - name: Install Android NDK r29 (clang 21)
         run: |
           set -euo pipefail
-          curl -fsSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r29-linux.zip
+          urls=(
+            "https://dl.google.com/android/repository/android-ndk-r29-linux.zip"
+            "https://redirector.gvt1.com/edgedl/android/repository/android-ndk-r29-linux.zip"
+          )
+          got=""
+          for u in "${urls[@]}"; do
+            echo "::group::download $u"
+            if curl -fSL --retry 4 --retry-all-errors --retry-delay 5 \
+                    --connect-timeout 30 --max-time 900 -o /tmp/ndk.zip "$u"; then
+              echo "downloaded $(stat -c%s /tmp/ndk.zip) bytes"
+              got=1
+              echo "::endgroup::"
+              break
+            fi
+            echo "::endgroup::"
+            echo "download failed: $u"
+          done
+          test -n "$got" || { echo "no NDK mirror reachable" >&2; exit 1; }
           sudo mkdir -p /opt/android-ndk
           sudo unzip -q /tmp/ndk.zip -d /opt/android-ndk
           rm -f /tmp/ndk.zip
@@ -58,24 +79,31 @@ jobs:
           echo "TOOLCHAIN_BIN=$NDKBIN" >> "$GITHUB_ENV"
           "$NDKBIN/clang" --version | head -1
 
-      - name: Ensure pahole >= v1.27
+      - name: Ensure pahole v1.30
         run: |
           set -euo pipefail
-          score() { v=$(pahole --version 2>/dev/null | tr -dc '0-9. ' | awk '{print $1}');                     [ -n "$v" ] || { echo 0; return; };                     echo $(( ${v%%.*} * 100 + ${v#*.} + 0 )); }
-          cur=$(score)
-          echo "system pahole score: $cur"
-          if [ "$cur" -ge 127 ]; then
-            echo "PAHOLE=$(command -v pahole)" >> "$GITHUB_ENV"
-            pahole --version
-          else
-            echo "building pahole v1.30 from source"
+          build_pahole() {
             git clone --depth 1 -b v1.30 https://git.kernel.org/pub/scm/devel/pahole/pahole.git /tmp/pahole
             cmake -S /tmp/pahole -B /tmp/pahole/build -DCMAKE_BUILD_TYPE=Release
             cmake --build /tmp/pahole/build -j"$(nproc)"
             sudo cmake --install /tmp/pahole/build
-            echo "PAHOLE=$(command -v pahole)" >> "$GITHUB_ENV"
-            pahole --version
+            sudo ldconfig
+          }
+          need=127
+          have=0
+          if command -v pahole >/dev/null 2>&1; then
+            v=$(pahole --version | head -1 | tr -dc '0-9. ')
+            v=$(echo "$v" | awk '{print $1}')
+            echo "system pahole: $v"
+            have=$(awk -v v="$v" 'BEGIN{split(v,a,".");print a[1]*100+a[2]}')
           fi
+          if [ "$have" -lt "$need" ]; then
+            echo "building pahole v1.30 (system score $have < $need)"
+            build_pahole
+          fi
+          PAHOLE=$(command -v pahole)
+          echo "PAHOLE=$PAHOLE" >> "$GITHUB_ENV"
+          "$PAHOLE" --version
 
       - name: Apply local patches
         run: bash scripts/apply-patches.sh kernel
@@ -99,7 +127,7 @@ jobs:
           cp -v out/build-final.log dist/ || true
           cp -v out/sukisu-official-verification.json dist/ || true
           (cd out && find . -name "*.ko" -type f -print0 | tar --null -T - -czf "$GITHUB_WORKSPACE/dist/venus-6.18-modules.tar.gz") || true
-          ls -la dist
+          ls -la dist || true
 
       - name: Package AnyKernel3
         if: success()
