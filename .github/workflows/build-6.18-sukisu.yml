@@ -1,0 +1,114 @@
+name: build-6.18-sukisu
+
+on:
+  workflow_dispatch:
+    inputs:
+      ksu_mode:
+        description: "build_venus.sh SUKISU_LKM_MODE (official|local)"
+        default: official
+      ksu_variant:
+        description: "official variant (manager|release)"
+        default: manager
+      kernel_ref:
+        description: "kernel branch to fetch"
+        default: "6.18"
+  push:
+    branches: [main]
+    paths:
+      - "patches/**"
+      - "scripts/**"
+      - ".github/workflows/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KERNEL_REPO: cvbyisme/android_kernel_xiaomi_sm8350_venus
+  KERNEL_REF: ${{ github.event.inputs.kernel_ref || '6.18' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout patch repo
+        uses: actions/checkout@v4
+
+      - name: Fetch clean venus 6.18 tree (single branch, no history)
+        run: |
+          git clone --depth 1 --single-branch -b "${KERNEL_REF}"             "https://github.com/${KERNEL_REPO}.git" kernel
+          cd kernel
+          echo "tree: $(git rev-parse --short HEAD)  $(make -s kernelversion 2>/dev/null || true)"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             build-essential bc bison flex libssl-dev libelf-dev libdw-dev             libbpf-dev cmake pkg-config zlib1g-dev python3 zip unzip             rsync ca-certificates git
+
+      - name: Install Android NDK r29 (clang 21)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r29-linux.zip
+          sudo mkdir -p /opt/android-ndk
+          sudo unzip -q /tmp/ndk.zip -d /opt/android-ndk
+          rm -f /tmp/ndk.zip
+          NDKBIN=$(find /opt/android-ndk -maxdepth 5 -type d -path '*toolchains/llvm/prebuilt/linux-x86_64/bin' | head -1)
+          test -n "$NDKBIN"
+          echo "TOOLCHAIN_BIN=$NDKBIN" >> "$GITHUB_ENV"
+          "$NDKBIN/clang" --version | head -1
+
+      - name: Ensure pahole >= v1.27
+        run: |
+          set -euo pipefail
+          score() { v=$(pahole --version 2>/dev/null | tr -dc '0-9. ' | awk '{print $1}');                     [ -n "$v" ] || { echo 0; return; };                     echo $(( ${v%%.*} * 100 + ${v#*.} + 0 )); }
+          cur=$(score)
+          echo "system pahole score: $cur"
+          if [ "$cur" -ge 127 ]; then
+            echo "PAHOLE=$(command -v pahole)" >> "$GITHUB_ENV"
+            pahole --version
+          else
+            echo "building pahole v1.30 from source"
+            git clone --depth 1 -b v1.30 https://git.kernel.org/pub/scm/devel/pahole/pahole.git /tmp/pahole
+            cmake -S /tmp/pahole -B /tmp/pahole/build -DCMAKE_BUILD_TYPE=Release
+            cmake --build /tmp/pahole/build -j"$(nproc)"
+            sudo cmake --install /tmp/pahole/build
+            echo "PAHOLE=$(command -v pahole)" >> "$GITHUB_ENV"
+            pahole --version
+          fi
+
+      - name: Apply local patches
+        run: bash scripts/apply-patches.sh kernel
+
+      - name: Build venus 6.18 (SukiSU official route)
+        run: |
+          set -euo pipefail
+          cd kernel
+          export OUT_DIR="$GITHUB_WORKSPACE/out"
+          export JOBS="$(nproc)"
+          export SUKISU_LKM_MODE="${{ github.event.inputs.ksu_mode || 'official' }}"
+          export SUKISU_OFFICIAL_VARIANT="${{ github.event.inputs.ksu_variant || 'manager' }}"
+          bash ./build_venus.sh
+
+      - name: Collect build outputs
+        if: always()
+        run: |
+          mkdir -p dist
+          cp -v out/arch/arm64/boot/Image.gz dist/ || true
+          cp -v out/arch/arm64/boot/Image dist/ || true
+          cp -v out/build-final.log dist/ || true
+          cp -v out/sukisu-official-verification.json dist/ || true
+          (cd out && find . -name "*.ko" -type f -print0 | tar --null -T - -czf "$GITHUB_WORKSPACE/dist/venus-6.18-modules.tar.gz") || true
+          ls -la dist
+
+      - name: Package AnyKernel3
+        if: success()
+        run: bash scripts/make-ak3.sh out dist
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: venus-6.18-sukisu-${{ github.run_number }}
+          path: dist/*
+          retention-days: 14
+          if-no-files-found: warn
