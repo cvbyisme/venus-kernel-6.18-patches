@@ -88,7 +88,14 @@ jobs:
             exit 1
           fi
           echo "TOOLCHAIN_BIN=$NDKBIN" >> "$GITHUB_ENV"
-          "$NDKBIN/clang" --version | head -1
+          set +o pipefail
+          "$NDKBIN/clang" --version > /tmp/clangver.txt 2>&1 || {
+            echo "clang failed to run" >&2
+            cat /tmp/clangver.txt || true
+            ls -l "$NDKBIN/clang" "$NDKBIN/../lib" 2>&1 | head -5 || true
+            exit 1
+          }
+          head -n 2 /tmp/clangver.txt
 
       - name: Ensure pahole v1.30
         run: |
