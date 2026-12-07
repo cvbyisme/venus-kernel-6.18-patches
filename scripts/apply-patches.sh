@@ -5,16 +5,17 @@ set -euo pipefail
 
 tree=${1:?usage: apply-patches.sh <kernel-tree>}
 root=$(cd "$(dirname "$0")/.." && pwd)
-shopt -s nullglob
-mapfile -t list < <(ls "$root"/patches/*.patch 2>/dev/null | sort)
 
-if [ ${#list[@]} -eq 0 ]; then
+shopt -s nullglob
+patches=("$root"/patches/*.patch)
+
+if [ ${#patches[@]} -eq 0 ]; then
   echo "[patches] no patches found, tree stays pristine"
   exit 0
 fi
 
 cd "$tree"
-for p in "${list[@]}"; do
+for p in "${patches[@]}"; do
   echo "[patches] applying $(basename "$p")"
   if git apply --whitespace=nowarn -v "$p"; then
     echo "[patches]   ok"
@@ -23,4 +24,4 @@ for p in "${list[@]}"; do
     patch -p1 --forward --no-backup-if-mismatch < "$p"
   fi
 done
-echo "[patches] applied ${#list[@]} patch(es)"
+echo "[patches] applied ${#patches[@]} patch(es)"
