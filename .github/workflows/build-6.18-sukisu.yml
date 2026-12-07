@@ -80,7 +80,8 @@ jobs:
           echo "unzip exit=$st"
           tail -n 8 /tmp/unzip.log || true
           rm -f /tmp/ndk.zip
-          NDKBIN=$(find /opt/android-ndk -type d -path '*/toolchains/llvm/prebuilt/*/bin' | head -1)
+          NDKBIN=$(find /opt/android-ndk -type d -path '*/toolchains/llvm/prebuilt/linux-x86_64/bin' -print | head -1)
+          [ -x "$NDKBIN/clang" ] || NDKBIN="/opt/android-ndk/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64/bin"
           if [ -z "$NDKBIN" ]; then
             echo "NDK toolchain dir not found" >&2
             df -h / || true
