@@ -26,10 +26,10 @@ else
   exit 1
 fi
 
-mapfile -t kos < <(find "$out" -name '*.ko' -type f)
+mapfile -t kos < <(find "$out" -name '*.ko' -type f ! -path "$out/kernelsu.ko" -print)
 if [ ${#kos[@]} -gt 0 ]; then
   mkdir -p modules/system/lib/modules
-  cp "${kos[@]}" modules/system/lib/modules/
+  cp -f "${kos[@]}" modules/system/lib/modules/
   echo "[ak3] bundled ${#kos[@]} kernel module(s)"
 fi
 
