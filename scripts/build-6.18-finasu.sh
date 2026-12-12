@@ -104,14 +104,38 @@ PY
 # ----------------------------------------------------------------- 3. build ---
 # Single make invocation: kernel image plus every module, including the FinaSU
 # kernelsu.ko that drivers/kernelsu resolves to.
+#
+# LLVM_IAS=1 is what the proven Venus pipeline uses: clang's integrated
+# assembler instead of binutils' as. Missing it makes the arm64 build markedly
+# slower (and can silently change codegen).
+#
+# KBUILD_MODPOST_WARN=1 is required for the LKM mode: FinaSU/hook code calls
+# core symbols that the tree never EXPORT_SYMBOLs (path_umount,
+# __arm64_sys_close, init_mm, ...) and resolves them at runtime through its own
+# kallsyms-based symbol_resolver. Undefined-symbol warnings are therefore
+# expected, but they must stay confined to drivers/kernelsu -- checked below.
+make_flags=(-C "$tree" O="$out" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$jobs")
+if [ "$ksu_mode" = "lkm" ]; then
+  make_flags+=(KBUILD_MODPOST_WARN=1)
+fi
 start=$(date +%s)
-make -C "$tree" O="$out" ARCH=arm64 LLVM=1 -j"$jobs" Image.gz modules
+make "${make_flags[@]}" Image.gz modules
 elapsed=$(( $(date +%s) - start ))
 
 # ---------------------------------------------------------------- 4. verify ---
 if [ "$ksu_mode" = "lkm" ]; then
   ko="$out/drivers/kernelsu/kernelsu.ko"
   [ -f "$ko" ] || { echo "FinaSU kernelsu.ko was not produced" >&2; exit 1; }
+  # Any undefined-symbol warning outside drivers/kernelsu means a module really
+  # is broken, so treat it as fatal instead of inheriting the blanket relaxation.
+  stray=$(grep 'WARNING: modpost:.*undefined' "$log" | grep -v 'drivers/kernelsu/kernelsu.ko' || true)
+  if [ -n "$stray" ]; then
+    echo "unexpected modpost warnings outside drivers/kernelsu:" >&2
+    printf '%s\n' "$stray" | head -10 >&2
+    exit 1
+  fi
+  ksu_warn=$(grep -c 'WARNING: modpost:.*drivers/kernelsu/kernelsu.ko' "$log" || true)
+  echo "-- modpost: $ksu_warn deferred symbol(s), all in kernelsu.ko (runtime kallsyms resolution)"
   install -m 0644 "$ko" "$out/kernelsu.ko"
   ko_line="kernelsu.ko SHA-256: $(sha256sum "$out/kernelsu.ko" | awk '{print $1}')"
 else

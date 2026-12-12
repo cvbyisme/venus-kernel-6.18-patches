@@ -25,12 +25,6 @@ concurrency:
 env:
   KERNEL_REPO: C-L-Org/android_kernel_xiaomi_sm8350_venus
   KERNEL_REF: ${{ github.event.inputs.kernel_ref || '6.18' }}
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
-  CCACHE_BASEDIR: ${{ github.workspace }}
-  CCACHE_COMPILERCHECK: content
-  CCACHE_NOHASHDIR: "true"
-  CCACHE_SLOPPINESS: file_stat_matches,time_macros,include_file_mtime,include_file_ctime
-  CCACHE_MAXSIZE: 2500M
 
 jobs:
   build:
@@ -53,7 +47,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential bc bison flex libssl-dev libelf-dev libdw-dev \
             libbpf-dev cmake pkg-config zlib1g-dev python3 zip unzip \
-            rsync ca-certificates git ccache
+            rsync ca-certificates git
 
       - name: Install Android NDK r29 (clang 21)
         run: |
@@ -128,33 +122,6 @@ jobs:
           PAHOLE=$(command -v pahole)
           echo "PAHOLE=$PAHOLE" >> "$GITHUB_ENV"
           "$PAHOLE" --version
-
-      - name: Restore ccache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-sukisu-${{ env.KERNEL_REF }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-sukisu-${{ env.KERNEL_REF }}-
-
-      - name: Enable ccache for the cross compiler
-        run: |
-          set -euo pipefail
-          mkdir -p "$CCACHE_DIR"
-          shim="$RUNNER_TEMP/ccache-shim"
-          mkdir -p "$shim"
-          for tool in clang clang++ gcc g++ cc c++; do
-            ln -sfn "$(command -v ccache)" "$shim/$tool"
-          done
-          ccache --set-config=max_size=2500M
-          ccache --set-config=compiler_check=content
-          ccache --set-config=hash_dir=false
-          ccache --set-config=base_dir="$CCACHE_BASEDIR"
-          {
-            echo "PATH=$shim:$PATH"
-            echo "CCACHE_PATH=$TOOLCHAIN_BIN:/usr/bin"
-          } >> "$GITHUB_ENV"
-          ccache -s || true
 
       - name: Apply local patches
         run: bash scripts/apply-patches.sh kernel
