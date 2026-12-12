@@ -1,0 +1,187 @@
+name: build-6.18-finasu
+
+# venus 6.18 (Linux 6.18.65) kernel with FinaSU grafted into KernelSU/ and
+# built as an in-tree LKM. Speed notes:
+#   * FinaSU is grafted by symlinking drivers/kernelsu at KernelSU/kernel, so
+#     one `make Image.gz modules` produces both the image and kernelsu.ko.
+#   * ccache (restored/saved across runs) is the single biggest win: repeat
+#     builds with unchanged sources drop from ~20 min to a few minutes.
+#   * NDK r29 is cached, and the old "build pahole v1.30 from source" step is
+#     gone (that pin was only needed for official SukiSU KO verification).
+on:
+  workflow_dispatch:
+    inputs:
+      finasu_ref:
+        description: "FinaSU tag/branch to graft into KernelSU/"
+        default: "v2.0.2"
+      kernel_ref:
+        description: "kernel branch to build"
+        default: "6.18"
+      ksu_mode:
+        description: "lkm (CONFIG_KSU=m, kernelsu.ko) or builtin (CONFIG_KSU=y)"
+        default: "lkm"
+      use_ccache:
+        description: "reuse the ccache object cache"
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+    paths:
+      - "patches/**"
+      - "scripts/build-6.18-finasu.sh"
+      - "scripts/make-ak3.sh"
+      - ".github/workflows/build-6.18-finasu.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KERNEL_REPO: C-L-Org/android_kernel_xiaomi_sm8350_venus
+  KERNEL_REF: ${{ github.event.inputs.kernel_ref || '6.18' }}
+  FINASU_REPO: LyraVoid/FinaSU
+  FINASU_REF: ${{ github.event.inputs.finasu_ref || 'v2.0.2' }}
+  KSU_MODE: ${{ github.event.inputs.ksu_mode || 'lkm' }}
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_COMPILERCHECK: content
+  CCACHE_NOHASHDIR: "true"
+  CCACHE_SLOPPINESS: file_stat_matches,time_macros,include_file_mtime,include_file_ctime
+  CCACHE_MAXSIZE: 2500M
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout patch repo
+        uses: actions/checkout@v4
+
+      - name: Cache Android NDK r29
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/android-ndk-r29
+          key: android-ndk-r29-clang21-v1
+
+      - name: Install Android NDK r29 (clang 21)
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          for u in \
+            "https://dl.google.com/android/repository/android-ndk-r29-linux.zip" \
+            "https://redirector.gvt1.com/edgedl/android/repository/android-ndk-r29-linux.zip"; do
+            echo "::group::download $u"
+            if curl -fSL --retry 4 --retry-all-errors --retry-delay 5 \
+                    --connect-timeout 30 --max-time 900 -o /tmp/ndk.zip "$u"; then
+              mkdir -p "$HOME/android-ndk-r29"
+              unzip -q /tmp/ndk.zip -d "$HOME/android-ndk-r29"
+              rm -f /tmp/ndk.zip
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+          done
+          echo "no NDK mirror reachable" >&2
+          exit 1
+
+      - name: Locate toolchain
+        run: |
+          set -euo pipefail
+          NDKBIN=$(find "$HOME/android-ndk-r29" -type d \
+            -path '*/toolchains/llvm/prebuilt/linux-x86_64/bin' -print | head -1)
+          [ -n "$NDKBIN" ] || { echo "NDK toolchain dir not found" >&2; exit 1; }
+          echo "TOOLCHAIN_BIN=$NDKBIN" >> "$GITHUB_ENV"
+          echo "PATH=$NDKBIN:$PATH" >> "$GITHUB_ENV"
+          "$NDKBIN/clang" --version | head -2
+
+      - name: Fetch clean venus 6.18 tree (single branch, no history)
+        run: |
+          set -euo pipefail
+          git clone --quiet --depth 1 --single-branch -b "$KERNEL_REF" \
+            "https://github.com/${KERNEL_REPO}.git" kernel
+          echo "kernel tree: $(git -C kernel rev-parse --short HEAD)"
+
+      - name: Fetch FinaSU ${{ env.FINASU_REF }}
+        run: |
+          set -euo pipefail
+          git clone --quiet --depth 1 --single-branch -b "$FINASU_REF" \
+            "https://github.com/${FINASU_REPO}.git" finasu
+          echo "FinaSU: $(git -C finasu describe --tags --always)"
+          head -5 finasu/kernel/Kbuild
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev libdw-dev \
+            dwarves ccache cpio kmod python3 zip unzip rsync ca-certificates
+
+      - name: Restore ccache
+        if: ${{ github.event.inputs.use_ccache != 'false' }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-6.18-${{ env.KERNEL_REF }}-${{ env.FINASU_REF }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-6.18-${{ env.KERNEL_REF }}-${{ env.FINASU_REF }}-
+            ccache-6.18-${{ env.KERNEL_REF }}-
+
+      - name: Enable ccache for the cross compiler
+        if: ${{ github.event.inputs.use_ccache != 'false' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$CCACHE_DIR"
+          shim="$RUNNER_TEMP/ccache-shim"
+          mkdir -p "$shim"
+          for tool in clang clang++ gcc g++ cc c++; do
+            ln -sfn "$(command -v ccache)" "$shim/$tool"
+          done
+          ccache --set-config=max_size=2500M
+          ccache --set-config=compiler_check=content
+          ccache --set-config=hash_dir=false
+          ccache --set-config=base_dir="$CCACHE_BASEDIR"
+          {
+            echo "PATH=$shim:$PATH"
+            echo "CCACHE_PATH=$TOOLCHAIN_BIN:/usr/bin"
+          } >> "$GITHUB_ENV"
+          echo "ccache $(ccache --version | head -1); cache dir $CCACHE_DIR"
+          ccache -s || true
+
+      - name: Build venus 6.18 + FinaSU
+        run: |
+          set -euo pipefail
+          export JOBS="$(nproc)"
+          export REUSE_CONFIG=0
+          bash scripts/build-6.18-finasu.sh kernel out finasu
+
+      - name: Collect build outputs
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp -v out/arch/arm64/boot/Image.gz dist/ || true
+          cp -v out/arch/arm64/boot/Image dist/ || true
+          cp -v out/build-final.log dist/ || true
+          cp -v out/build.log dist/ || true
+          cp -v out/kernelsu.ko dist/ || true
+          cp -v out/.config dist/kernel.config || true
+          (cd out && find . -name "*.ko" -type f -print0 \
+            | tar --null -T - -czf "$GITHUB_WORKSPACE/dist/venus-6.18-modules.tar.gz") || true
+          ls -la dist || true
+
+      - name: Package AnyKernel3
+        if: success()
+        run: bash scripts/make-ak3.sh out dist finasu
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: venus-6.18-finasu-${{ github.run_number }}
+          path: dist/*
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: ccache stats
+        if: always()
+        run: ccache -s || true
