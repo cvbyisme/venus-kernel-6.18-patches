@@ -64,7 +64,14 @@ fi
 "$tree/scripts/config" --file "$out/.config" --disable VENUS_BOOTTRACE
 ksu_mode=${KSU_MODE:-lkm}
 case "$ksu_mode" in
-  lkm)     "$tree/scripts/config" --file "$out/.config" --module KSU ;;
+  lkm)
+    "$tree/scripts/config" --file "$out/.config" --module KSU
+    # BTF generation is only needed by the SukiSU official ABI-verification
+    # route. In this ROM profile (KASAN + FinaSU) it exceeds pahole's 4096
+    # per-CPU-variable table limit during vmlinux linking.
+    "$tree/scripts/config" --file "$out/.config" --disable DEBUG_INFO_BTF
+    "$tree/scripts/config" --file "$out/.config" --disable DEBUG_INFO_BTF_MODULES
+    ;;
   builtin) "$tree/scripts/config" --file "$out/.config" --enable KSU ;;
   *) echo "KSU_MODE must be lkm or builtin" >&2; exit 1 ;;
 esac
@@ -88,6 +95,15 @@ expected = {
     'CONFIG_EXT4_FS': 'y',
     'CONFIG_VENUS_BOOTTRACE': 'n',
 }
+# The supplied platform profile enables KASAN + BTF. Adding FinaSU's hundreds of
+# core references to the module kallsyms push pahole's per-CPU table over the
+# hard 4096-entry limit. Disable only BTF *generation* for this FinaSU profile;
+# keep DWARF5 (so debugging remains available) and keep CFI/KASAN. FinaSU's
+# runtime symbol resolver uses kallsyms, not BTF.
+if sys.argv[2] == 'lkm':
+    expected['CONFIG_DEBUG_INFO_BTF'] = 'n'
+    expected['CONFIG_DEBUG_INFO_BTF_MODULES'] = 'n'
+
 bad = {k: (want, values.get(k, 'n')) for k, want in expected.items()
        if values.get(k, 'n') != want}
 if bad:
