@@ -46,8 +46,9 @@ Measured on the stock 4 vCPU / 16 GB GitHub runner (same tree, same config):
 | route | build step | total |
 | --- | --- | --- |
 | SukiSU official (baseline, run 47853526076) | 19.5 min | 22.3 min |
-| FinaSU + ccache **cold** (run 48935652130, failed at modpost) | 46 min | 48 min |
-| FinaSU, no ccache, `LLVM_IAS=1`, `-j6` | see latest run | — |
+- **FinaSU + ccache cold** (first run 48935652130, failed at modpost): 46 min build.
+- **FinaSU, no ccache** (run 48949105965, failed at BTF): 26.8 min build.
+- Targeted fixes for both failures are now in `main`; the next run will test the final route.
 
 Lessons baked into the workflow:
 
