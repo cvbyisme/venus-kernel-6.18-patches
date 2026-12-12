@@ -41,14 +41,29 @@ into the fetched tree:
 
 ## Speed
 
-Both workflows keep the runner at 4 vCPU, so wall-clock is cut with caches instead:
+Measured on the stock 4 vCPU / 16 GB GitHub runner (same tree, same config):
 
-- **ccache** (`~/.ccache` -> `actions/cache`): the shim adds `clang`/`clang++`
-  symlinks in front of the NDK toolchain. First run compiles as usual; repeat runs
-  with unchanged sources hit cache and skip most of the ~20 min compile.
-- **NDK r29** is cached (`~/.android-ndk-r29`), and the "build pahole v1.30 from
-  source" step is gone from the FinaSU route (that pin only mattered for the official
-  SukiSU KO ABI check).
+| route | build step | total |
+| --- | --- | --- |
+| SukiSU official (baseline, run 47853526076) | 19.5 min | 22.3 min |
+| FinaSU + ccache **cold** (run 48935652130, failed at modpost) | 46 min | 48 min |
+| FinaSU, no ccache, `LLVM_IAS=1`, `-j6` | see latest run | — |
+
+Lessons baked into the workflow:
+
+- **ccache off by default.** 4 891 objects took 46 min with a cold ccache versus
+  19.5 min without it (~2.4x slower per object: ccache preprocesses every miss, and
+  the runner's disk is the bottleneck). It is a net win only for *warm* repeat builds,
+  so it stays behind the `use_ccache` input — turn it on when iterating on the same
+  tree several times in a row.
+- **`LLVM_IAS=1`** (clang integrated assembler), matching the proven Venus pipeline.
+- **One `make Image.gz modules` pass** with `KBUILD_MODPOST_WARN=1`, instead of the
+  SukiSU route's `Image` pass with `CONFIG_KSU=n` plus a second `make M=` pass. The
+  relaxation is validated: the build fails if any undefined-symbol warning comes from
+  a module other than `drivers/kernelsu/kernelsu.ko`.
+- **NDK r29 cached** (`~/.android-ndk-r29`) and the "build pahole v1.30 from source"
+  step removed from this route — that pin only mattered for the official SukiSU KO ABI
+  check, which FinaSU does not need.
 - kernel and FinaSU checkouts stay `--depth 1 --single-branch`.
 
 ## Build route

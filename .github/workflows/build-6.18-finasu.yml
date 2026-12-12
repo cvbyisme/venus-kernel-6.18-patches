@@ -21,9 +21,9 @@ on:
         description: "lkm (CONFIG_KSU=m, kernelsu.ko) or builtin (CONFIG_KSU=y)"
         default: "lkm"
       use_ccache:
-        description: "reuse the ccache object cache"
+        description: "reuse the ccache object cache (cold cache is ~2x SLOWER, warm iterations much faster)"
         type: boolean
-        default: true
+        default: false
   push:
     branches: [main]
     paths:
@@ -151,7 +151,10 @@ jobs:
       - name: Build venus 6.18 + FinaSU
         run: |
           set -euo pipefail
-          export JOBS="$(nproc)"
+          # 4 vCPU runner, but the kernel build is a mix of huge and tiny TUs plus
+          # linker/BTF phases that idle the cores; a couple of extra jobs keep the
+          # cores busy without swapping (16 GB RAM).
+          export JOBS=$(( $(nproc) + 2 ))
           export REUSE_CONFIG=0
           bash scripts/build-6.18-finasu.sh kernel out finasu
 
